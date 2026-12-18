@@ -270,6 +270,8 @@ class GenericThermostat(RestoreClimate):
         self._check_callback: CALLBACK_TYPE | None = None
         # Context ID used to detect our own toggles
         self._last_context_id: str | None = None
+        # Last on/off state of the heater, kept while it is unavailable
+        self._heater_state: str | None = None
         self._hot_tolerance = hot_tolerance
         self._keep_alive = keep_alive
         self._hvac_mode = initial_hvac_mode
@@ -342,6 +344,7 @@ class GenericThermostat(RestoreClimate):
                 STATE_UNAVAILABLE,
                 STATE_UNKNOWN,
             ):
+                self._heater_state = switch_state.state
                 self.hass.async_create_task(
                     self._check_switch_initial_state(), eager_start=True
                 )
@@ -538,6 +541,17 @@ class GenericThermostat(RestoreClimate):
             self.hass.async_create_task(
                 self._check_switch_initial_state(), eager_start=True
             )
+        elif (
+            new_state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN)
+            or new_state.state == self._heater_state
+        ):
+            # The heater lost its connection, or reported the on/off state it
+            # already had (after a reconnect or an attribute update). It was not
+            # toggled, so keep the timers.
+            self.async_write_ha_state()
+            return
+        if new_state.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+            self._heater_state = new_state.state
 
         # Update timestamp on toggle
         self._last_toggled_time = new_state.last_changed

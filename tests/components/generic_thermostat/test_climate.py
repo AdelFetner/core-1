@@ -1546,6 +1546,81 @@ async def test_external_toggle_resets_max_cycle(
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize(
+    "heater_updates",
+    [
+        pytest.param([(STATE_UNAVAILABLE, {}), (STATE_ON, {})], id="unavailable"),
+        pytest.param([(STATE_UNKNOWN, {}), (STATE_ON, {})], id="unknown"),
+        pytest.param([(STATE_ON, {"current": 1.5})], id="attribute_update"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("cycle_config", "temperature"),
+    [
+        pytest.param(
+            {"max_cycle_duration": dt.timedelta(minutes=10)}, 20, id="max_cycle"
+        ),
+        pytest.param(
+            {"min_cycle_duration": dt.timedelta(minutes=10)}, 30, id="min_cycle"
+        ),
+    ],
+)
+async def test_heater_update_without_toggle_keeps_cycle_timers(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    heater_updates: list[tuple[str, dict[str, Any]]],
+    cycle_config: dict[str, dt.timedelta],
+    temperature: float,
+) -> None:
+    """Test that a heater update which keeps the on/off state is not a toggle."""
+    hass.config.temperature_unit = UnitOfTemperature.CELSIUS
+    now = dt_util.utcnow()
+    freezer.move_to(now)
+    calls = _setup_switch(hass, False, mirror_state=True)
+    assert await async_setup_component(
+        hass,
+        CLIMATE_DOMAIN,
+        {
+            "climate": {
+                "platform": "generic_thermostat",
+                "name": "test",
+                "cold_tolerance": 0.3,
+                "hot_tolerance": 0.3,
+                "target_temp": 25,
+                "heater": ENT_SWITCH,
+                "target_sensor": ENT_SENSOR,
+                "initial_hvac_mode": HVACMode.HEAT,
+                **cycle_config,
+            }
+        },
+    )
+    await hass.async_block_till_done()
+
+    _setup_sensor(hass, 20)
+    await hass.async_block_till_done()
+    assert [call.service for call in calls] == [HomeAssistantService.TURN_ON]
+
+    freezer.move_to(now + dt.timedelta(minutes=1))
+    _setup_sensor(hass, temperature)
+    await hass.async_block_till_done()
+    assert [call.service for call in calls] == [HomeAssistantService.TURN_ON]
+
+    # The heater reports again, for example after a reconnect, but stays on
+    freezer.move_to(now + dt.timedelta(minutes=2))
+    for state, attributes in heater_updates:
+        hass.states.async_set(ENT_SWITCH, state, attributes)
+        await hass.async_block_till_done()
+
+    freezer.move_to(now + dt.timedelta(minutes=10))
+    async_fire_time_changed(hass, now + dt.timedelta(minutes=10))
+    await hass.async_block_till_done()
+
+    assert [call.service for call in calls] == [
+        HomeAssistantService.TURN_ON,
+        HomeAssistantService.TURN_OFF,
+    ]
+
+
 async def test_default_cycle_cooldown_allows_immediate_restart(
     hass: HomeAssistant,
 ) -> None:
